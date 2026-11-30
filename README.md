@@ -37,6 +37,11 @@ The container rejects requests exceeding these limits before the form is process
 the form with `error=attachment`. Tomcat closes the connection instead if the remaining request body exceeds the
 connector's `maxSwallowSize` (2 MB by default), so raise it if larger uploads should be answered with the redirect.
 
+**Note for existing installations:** uploads were unlimited before. The limits above and the defaults of the
+`submit_request` handler (`Attachment.MaxFileSize` 50 MiB, `Attachment.MaxTotalSize` 100 MiB) are now active.
+To allow larger uploads, set the servlet limits to larger values or `-1` and the handler limits to larger values
+(`-1` is not supported there).
+
 Mails are sent synchronously and only once, a failure is reported to the user. `MCR.Mail.NumTries=0` disables
 sending mails, other values of `MCR.Mail.NumTries` have no effect because attachments are removed after sending.
 
