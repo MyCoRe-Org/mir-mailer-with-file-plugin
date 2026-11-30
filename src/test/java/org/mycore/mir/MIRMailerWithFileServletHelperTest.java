@@ -37,57 +37,77 @@ class MIRMailerWithFileServletHelperTest {
 
     @Test
     void buildErrorRedirectUrlAddsErrorAndFields() {
-        final Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("name", "Jane Doe");
-        fields.put("mail", "jane@example.org");
-        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "error",
-            "captcha", fields, 4000);
-        assertEquals("https://host/form.xml?error=captcha&name=Jane%20Doe&mail=jane%40example.org", url);
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("name", List.of("Jane Doe"));
+        fields.put("mail", List.of("jane@example.org"));
+        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "captcha",
+            fields, 4000);
+        assertEquals("https://host/form.xml?error=captcha&restore=complete&name=Jane%20Doe&mail=jane%40example.org",
+            url);
+    }
+
+    @Test
+    void buildErrorRedirectUrlRepeatsParametersWithSeveralValues() {
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("license", List.of("CC BY, 4.0", "CC0"));
+        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "mail",
+            fields, 4000);
+        assertEquals("https://host/form.xml?error=mail&restore=complete&license=CC%20BY%2C%204.0&license=CC0", url);
+    }
+
+    @Test
+    void buildErrorRedirectUrlOmitsRestoreWithoutFields() {
+        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(
+            "https://host/form.xml?error=captcha&restore=complete&name=Old", "attachment", Map.of(), 4000);
+        assertEquals("https://host/form.xml?name=Old&error=attachment", url);
     }
 
     @Test
     void buildErrorRedirectUrlReplacesParametersOfPreviousAttempt() {
-        final Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("name", "New");
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("name", List.of("New"));
         final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(
-            "https://host/form.xml?lang=de&error=captcha&name=Old", "error", "mail", fields, 4000);
-        assertEquals("https://host/form.xml?lang=de&error=mail&name=New", url);
+            "https://host/form.xml?lang=de&error=captcha&restore=complete&name=Old", "mail", fields, 4000);
+        assertEquals("https://host/form.xml?lang=de&error=mail&restore=complete&name=New", url);
     }
 
     @Test
-    void buildErrorRedirectUrlDropsAllFieldsOfPreviousAttempt() {
-        final Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("name", "New");
+    void buildErrorRedirectUrlKeepsOtherParametersAfterError() {
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("name", List.of("New"));
         final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(
-            "https://host/form.xml?lang=de&error=captcha&name=Old&copy=on", "error", "mail", fields, 4000);
-        assertEquals("https://host/form.xml?lang=de&error=mail&name=New", url);
+            "https://host/form.xml?error=captcha&name=Old&XSL.Style=foo", "mail", fields, 4000);
+        assertEquals("https://host/form.xml?XSL.Style=foo&error=mail&restore=complete&name=New", url);
     }
 
     @Test
     void buildErrorRedirectUrlKeepsMalformedParameters() {
         final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(
-            "https://host/form.xml?x%=1&error=captcha", "error", "mail", Map.of(), 4000);
+            "https://host/form.xml?x%=1&error=captcha", "mail", Map.of(), 4000);
         assertEquals("https://host/form.xml?x%=1&error=mail", url);
     }
 
     @Test
-    void buildErrorRedirectUrlSkipsFieldsExceedingMaxLength() {
-        final Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("abstract", "x".repeat(5000));
-        fields.put("comment", "short");
-        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "error",
-            "mail", fields, 4000);
-        assertEquals("https://host/form.xml?error=mail&comment=short", url);
+    void buildErrorRedirectUrlMarksSkippedFields() {
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("abstract", List.of("x".repeat(5000)));
+        fields.put("comment", List.of("short"));
+        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "mail",
+            fields, 4000);
+        assertEquals("https://host/form.xml?error=mail&restore=truncated&comment=short", url);
         assertTrue(url.length() <= 4000);
     }
 
     @Test
-    void buildErrorRedirectUrlIgnoresNullValues() {
-        final Map<String, String> fields = new LinkedHashMap<>();
-        fields.put("name", null);
-        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl("https://host/form.xml", "error",
-            "mail", fields, 4000);
-        assertEquals("https://host/form.xml?error=mail", url);
+    void buildErrorRedirectUrlStaysWithinMaxLength() {
+        final Map<String, List<String>> fields = new LinkedHashMap<>();
+        fields.put("a", List.of("x".repeat(10)));
+        final String base = "https://host/form.xml";
+        final int length = (base + "?error=mail&restore=complete&a=" + "x".repeat(10)).length();
+        assertTrue(MIRMailerWithFileServletHelper.buildErrorRedirectUrl(base, "mail", fields, length + 1)
+            .endsWith("restore=complete&a=xxxxxxxxxx"));
+        assertEquals(base + "?error=mail&restore=truncated",
+            MIRMailerWithFileServletHelper.buildErrorRedirectUrl(base, "mail", fields, length - 1));
     }
 
     @Test

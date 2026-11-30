@@ -24,13 +24,16 @@ import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
@@ -77,7 +80,7 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
      * @param config the config
      */
     public MIRFormSubmissionMailHandler(FormSubmissionHandlerConfig config) {
-        this(config, skipIfMailDisabled(() -> MCRConfiguration2.getInt("MCR.Mail.NumTries").orElse(1),
+        this(config, skipIfMailDisabled(() -> MCRConfiguration2.getOrThrow("MCR.Mail.NumTries", Integer::parseInt),
             MIRFormSubmissionMailHandler::sendWithMailer));
     }
 
@@ -108,8 +111,9 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
             if (!attachments.isEmpty()) {
                 final Path uploadBase = Files.createDirectories(Path.of(attachmentConfig.uploadPath()));
                 uploadDir = Files.createTempDirectory(uploadBase, "mwf-");
-                for (MIRInboundAttachment attachment : attachments) {
-                    tempFiles.add(uploadFile(uploadDir, attachment));
+                for (int i = 0; i < attachments.size(); i++) {
+                    final Path attachmentDir = Files.createDirectory(uploadDir.resolve(String.valueOf(i)));
+                    tempFiles.add(uploadFile(attachmentDir, attachments.get(i)));
                 }
             }
             final List<String> parts = tempFiles.stream().map(Path::toUri).map(URI::toString).toList();
@@ -133,7 +137,6 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
         } catch (IOException e) {
             throw new MIRFormSubmissionHandlerException("Failed to send mail: error handling attachments", e);
         } finally {
-            tempFiles.forEach(MIRFormSubmissionMailHandler::deleteQuietly);
             if (uploadDir != null) {
                 deleteQuietly(uploadDir);
             }
@@ -223,11 +226,17 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
         void send(OutgoingMail mail) throws Exception;
     }
 
-    private static void deleteQuietly(Path path) {
-        try {
-            Files.deleteIfExists(path);
+    private static void deleteQuietly(Path dir) {
+        try (Stream<Path> paths = Files.walk(dir)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    LOGGER.warn("Failed to delete temporary file {}", path, e);
+                }
+            });
         } catch (IOException e) {
-            LOGGER.warn("Failed to delete temporary file {}", path, e);
+            LOGGER.warn("Failed to delete temporary directory {}", dir, e);
         }
     }
 
@@ -262,13 +271,14 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
 
     private Path uploadFile(Path uploadDir, MIRInboundAttachment attachment) throws IOException {
         final String filename = attachment.filename();
-        if (filename == null || filename.isBlank() || filename.length() > 255) {
+        if (filename == null || filename.isBlank() || filename.length() > 255 || filename.equals(".")
+            || filename.equals("..") || filename.chars().anyMatch(MIRFormSubmissionMailHandler::isForbiddenFileNameChar)) {
             throw new MIRFormSubmissionValidationException(ERROR_ATTACHMENT, "Invalid file name");
         }
         final Path tempFile;
         try {
             tempFile = MCRUtils.safeResolve(uploadDir, filename);
-        } catch (MCRException e) {
+        } catch (MCRException | InvalidPathException e) {
             throw new MIRFormSubmissionValidationException(ERROR_ATTACHMENT, "Invalid file name");
         }
         LOGGER.debug("Uploading file {} to {}", filename, tempFile);
@@ -276,6 +286,10 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
             Files.copy(fileContent, tempFile);
         }
         return tempFile;
+    }
+
+    private static boolean isForbiddenFileNameChar(int c) {
+        return c == '/' || c == '\\' || c < 0x20 || c == 0x7F;
     }
 
     private void checkFields(Map<String, String> fields) {
@@ -449,8 +463,7 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
                 && attachmentMaxFileSize > attachmentMaxTotalSize) {
                 throw new MCRConfigurationException("Attachments max file size can't be greater than max total size");
             }
-            if (uploadPath == null && (attachmentMaxFileSize != null || attachmentMaxTotalSize != null
-                || attachmentMinCount != null || attachmentMaxCount != null)) {
+            if (uploadPath == null && attachmentMinCount != null && attachmentMinCount > 0) {
                 throw new MCRConfigurationException("Attachments upload is required");
             }
             return new AttachmentConfig(uploadPath, attachmentMinCount, attachmentMaxCount, attachmentMaxFileSize,

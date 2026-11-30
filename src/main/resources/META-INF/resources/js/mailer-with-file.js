@@ -17,24 +17,49 @@
  */
 
 window.addEventListener('load', function () {
-  // apply url parameters to form
+  // fill the form from url parameters, restore the submitted form fields after a failed submission
   const urlParams = new URLSearchParams(window.location.search);
-  if (urlParams.has('error')) {
-    document.querySelectorAll('form input[type="checkbox"], form input[type="radio"]').forEach(input => {
-      if (input.name && !urlParams.has(input.name)) {
-        input.checked = false;
+  const restore = urlParams.get('restore');
+  const filledNames = new Set();
+  document.querySelectorAll('form[action*="MIRMailerWithFile"]').forEach(form => {
+    const elementsByName = new Map();
+    Array.from(form.elements).forEach(element => {
+      if (element.name && !['file', 'submit', 'button', 'reset'].includes(element.type)) {
+        if (!elementsByName.has(element.name)) {
+          elementsByName.set(element.name, []);
+        }
+        elementsByName.get(element.name).push(element);
       }
     });
-  }
-  for (const [key, value] of urlParams) {
-    const inputs = document.querySelectorAll(`[name="${CSS.escape(key)}"]`);
-    inputs.forEach(input => {
-      if (input.type === 'checkbox' || input.type === 'radio') {
-        input.checked = value.split(',').includes(input.value);
-      } else if (input.type !== 'file') {
-        input.value = value;
+    elementsByName.forEach((elements, name) => {
+      const values = urlParams.getAll(name);
+      if (values.length === 0 && restore !== 'complete') {
+        return;
       }
+      filledNames.add(name);
+      let index = 0;
+      elements.forEach(element => {
+        if (element.type === 'checkbox' || element.type === 'radio') {
+          element.checked = values.includes(element.value);
+        } else if (element.type === 'select-multiple') {
+          Array.from(element.options).forEach(option => {
+            option.selected = values.includes(option.value);
+          });
+        } else if (index < values.length) {
+          element.value = values[index++];
+        }
+      });
     });
+    if (restore === 'truncated') {
+      form.querySelectorAll('[data-mwf-truncated]').forEach(hint => hint.classList.remove('d-none'));
+    }
+  });
+  if (filledNames.size > 0 || urlParams.has('restore')) {
+    urlParams.delete('restore');
+    filledNames.forEach(name => urlParams.delete(name));
+    const query = urlParams.toString();
+    window.history.replaceState(window.history.state, '',
+      window.location.pathname + (query ? '?' + query : '') + window.location.hash);
   }
 
   // Fetch all the forms we want to apply custom Bootstrap validation styles to

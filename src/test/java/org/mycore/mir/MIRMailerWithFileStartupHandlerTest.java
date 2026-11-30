@@ -20,27 +20,37 @@ package org.mycore.mir;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 
+import jakarta.servlet.MultipartConfigElement;
 import jakarta.servlet.ServletContext;
+import jakarta.servlet.ServletRegistration;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mycore.common.config.MCRConfiguration2;
 
 class MIRMailerWithFileStartupHandlerTest {
 
-    @Test
-    void parseLimitAcceptsNumbers() {
-        assertEquals(1024L, MIRMailerWithFileStartupHandler.parseLimit("p", "1024"));
-        assertEquals(1024L, MIRMailerWithFileStartupHandler.parseLimit("p", " 1024 "));
-        assertEquals(-1L, MIRMailerWithFileStartupHandler.parseLimit("p", "-1"));
+    private static final String MAX_FILE_SIZE = "MIR.MailerWithFileServlet.MaxFileSize";
+
+    private static final String MAX_REQUEST_SIZE = "MIR.MailerWithFileServlet.MaxRequestSize";
+
+    @BeforeEach
+    void setUp() {
+        MCRConfiguration2.set(MAX_FILE_SIZE, "1024");
+        MCRConfiguration2.set(MAX_REQUEST_SIZE, "2048");
     }
 
-    @Test
-    void parseLimitFallsBackToUnlimited() {
-        assertEquals(-1L, MIRMailerWithFileStartupHandler.parseLimit("p", null));
-        assertEquals(-1L, MIRMailerWithFileStartupHandler.parseLimit("p", " "));
-        assertEquals(-1L, MIRMailerWithFileStartupHandler.parseLimit("p", "10MB"));
+    @AfterEach
+    void tearDown() {
+        MCRConfiguration2.set(MAX_FILE_SIZE, (String) null);
+        MCRConfiguration2.set(MAX_REQUEST_SIZE, (String) null);
     }
 
     @Test
@@ -54,5 +64,44 @@ class MIRMailerWithFileStartupHandlerTest {
             ServletContext.class.getClassLoader(), new Class<?>[] { ServletContext.class },
             (proxy, method, args) -> null);
         assertDoesNotThrow(() -> new MIRMailerWithFileStartupHandler().startUp(context));
+    }
+
+    @Test
+    void startUpRegistersServletWithLimits() {
+        final List<String> calls = new ArrayList<>();
+        final List<MultipartConfigElement> configs = new ArrayList<>();
+        new MIRMailerWithFileStartupHandler().startUp(context(calls, configs));
+        assertEquals(List.of("addServlet", "setMultipartConfig", "addMapping"), calls);
+        assertEquals(1024L, configs.get(0).getMaxFileSize());
+        assertEquals(2048L, configs.get(0).getMaxRequestSize());
+    }
+
+    @Test
+    void startUpDoesNotRegisterServletWithInvalidLimit() {
+        MCRConfiguration2.set(MAX_FILE_SIZE, "50MB");
+        final List<String> calls = new ArrayList<>();
+        assertThrows(RuntimeException.class,
+            () -> new MIRMailerWithFileStartupHandler().startUp(context(calls, new ArrayList<>())));
+        assertEquals(List.of(), calls);
+    }
+
+    private static ServletContext context(List<String> calls, List<MultipartConfigElement> configs) {
+        final ServletRegistration.Dynamic registration = (ServletRegistration.Dynamic) Proxy.newProxyInstance(
+            ServletRegistration.Dynamic.class.getClassLoader(), new Class<?>[] { ServletRegistration.Dynamic.class },
+            (proxy, method, args) -> {
+                calls.add(method.getName());
+                if ("setMultipartConfig".equals(method.getName())) {
+                    configs.add((MultipartConfigElement) args[0]);
+                }
+                return null;
+            });
+        return (ServletContext) Proxy.newProxyInstance(ServletContext.class.getClassLoader(),
+            new Class<?>[] { ServletContext.class }, (proxy, method, args) -> {
+                if ("addServlet".equals(method.getName())) {
+                    calls.add(method.getName());
+                    return registration;
+                }
+                return null;
+            });
     }
 }

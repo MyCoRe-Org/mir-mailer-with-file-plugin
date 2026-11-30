@@ -87,9 +87,8 @@ public class MIRMailerWithFileServlet extends MCRServlet {
     private static final String ERROR_MAIL = "mail";
     private static final String ERROR_ATTACHMENT = "attachment";
 
-    private static final String PARAM_ERROR = "error";
-
-    private static final int MAX_REDIRECT_URL_LENGTH = 4000;
+    private static final int MAX_REDIRECT_URL_LENGTH =
+        MCRConfiguration2.getOrThrow(PROPERTY_PREFIX + "MaxRedirectUrlLength", Integer::parseInt);
 
     private static final Set<String> SENSITIVE_PARAMS = Set.of(PARAM_CAPTCHA, PARAM_ACTION);
 
@@ -106,9 +105,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         LOGGER.debug(() -> "Starting...");
         LOGGER.debug(() -> MIRMailerWithFileServletHelper.buildRequestLogMessage(job.getRequest()));
         if (MIRMailerWithFileServletHelper.hasMultipartError(job.getRequest())) {
-            LOGGER.warn("Rejected multipart request, it could not be parsed or exceeds the upload size limits");
-            redirectWithError(job.getRequest(), job.getResponse(), FormData.ofRequest(job.getRequest()),
-                ERROR_ATTACHMENT);
+            redirectWithError(job.getRequest(), job.getResponse(), Map.of(), ERROR_ATTACHMENT);
             return;
         }
         final String action = job.getRequest().getParameter(PARAM_ACTION);
@@ -168,12 +165,12 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         final String senderEmail = formData.senderEmail();
         if (senderEmail == null || senderEmail.isBlank()) {
             LOGGER.error(() -> "'mail' parameter is required");
-            redirectWithError(request, response, formData, ERROR_MAIL);
+            redirectWithError(request, response, formData.values, ERROR_MAIL);
             return;
         }
         if (isDisallowedSender(senderEmail)) {
             LOGGER.error("Will not send e-mail, disallowed senderEmail domain: {}", senderEmail);
-            redirectWithError(request, response, formData, ERROR_MAIL);
+            redirectWithError(request, response, formData.values, ERROR_MAIL);
             return;
         }
 
@@ -196,7 +193,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
             response.sendRedirect(response.encodeRedirectURL(successRedirectUrl));
         } catch (MIRFormSubmissionValidationException e) {
             LOGGER.warn("Invalid form submission for action '{}': {}", action, e.getMessage());
-            redirectWithError(request, response, formData, e.getErrorCode());
+            redirectWithError(request, response, formData.values, e.getErrorCode());
         } catch (MIRFormSubmissionHandlerException e) {
             LOGGER.error("Error while sending mail", e);
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
@@ -225,7 +222,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         if (captcha == null || !checkCaptcha(request, captcha)) {
             clearCaptcha(request);
             LOGGER.debug("Invalid captcha");
-            redirectWithError(request, response, formData, ERROR_CAPTCHA);
+            redirectWithError(request, response, formData.values, ERROR_CAPTCHA);
             return false;
         }
         clearCaptcha(request);
@@ -240,10 +237,10 @@ public class MIRMailerWithFileServlet extends MCRServlet {
             .orElse(false);
     }
 
-    private void redirectWithError(HttpServletRequest request, HttpServletResponse response, FormData formData,
-        String errorCode) throws IOException {
+    private void redirectWithError(HttpServletRequest request, HttpServletResponse response,
+        Map<String, List<String>> values, String errorCode) throws IOException {
         final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(getSafeReferer(request),
-            PARAM_ERROR, errorCode, formData.fields, MAX_REDIRECT_URL_LENGTH);
+            errorCode, values, MAX_REDIRECT_URL_LENGTH);
         response.sendRedirect(url);
     }
 
@@ -261,14 +258,21 @@ public class MIRMailerWithFileServlet extends MCRServlet {
     }
 
     private record FormData(String action, String captcha, String senderName, String senderEmail,
-        Map<String, String> fields) {
+        Map<String, String> fields, Map<String, List<String>> values) {
 
         public static FormData ofRequest(HttpServletRequest request) {
-            final Map<String, String> data = request.getParameterMap().entrySet().stream()
+            final Map<String, List<String>> values = request.getParameterMap().entrySet().stream()
                 .filter(e -> !SENSITIVE_PARAMS.contains(e.getKey()))
                 .collect(Collectors.toMap(
                     Map.Entry::getKey,
-                    e -> e.getValue().length > 0 ? String.join(",", e.getValue()) : "",
+                    e -> List.of(e.getValue()),
+                    (v1, v2) -> v1,
+                    LinkedHashMap::new
+                ));
+            final Map<String, String> data = values.entrySet().stream()
+                .collect(Collectors.toMap(
+                    Map.Entry::getKey,
+                    e -> String.join(",", e.getValue()),
                     (v1, v2) -> v1,
                     LinkedHashMap::new
                 ));
@@ -276,7 +280,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
             final String captcha = request.getParameter(PARAM_CAPTCHA);
             final String name = request.getParameter(PARAM_SENDER_NAME);
             final String email = request.getParameter(PARAM_SENDER_EMAIL);
-            return new FormData(action, captcha, name, email, data);
+            return new FormData(action, captcha, name, email, data, values);
         }
     }
 
