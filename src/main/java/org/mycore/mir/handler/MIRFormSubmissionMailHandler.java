@@ -272,7 +272,8 @@ public class MIRFormSubmissionMailHandler implements MIRFormSubmissionHandler {
     private Path uploadFile(Path uploadDir, MIRInboundAttachment attachment) throws IOException {
         final String filename = attachment.filename();
         if (filename == null || filename.isBlank() || filename.length() > 255 || filename.equals(".")
-            || filename.equals("..") || filename.chars().anyMatch(MIRFormSubmissionMailHandler::isForbiddenFileNameChar)) {
+            || filename.equals("..")
+            || filename.chars().anyMatch(MIRFormSubmissionMailHandler::isForbiddenFileNameChar)) {
             throw new MIRFormSubmissionValidationException(ERROR_ATTACHMENT, "Invalid file name");
         }
         final Path tempFile;

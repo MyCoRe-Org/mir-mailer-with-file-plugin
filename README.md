@@ -23,8 +23,8 @@ configurable form submission handlers.
   A list of blocked sender domains.
 
 ### Properties with Defaults
-These properties are set by the plugin and must not be overridden with an empty value, otherwise the servlet is not
-available.
+These properties are set by the plugin and must not be overridden with an empty or invalid value, otherwise the
+webapp fails to start.
 
 - **`MIR.MailerWithFileServlet.MaxFileSize`**  
   Maximum size in bytes of a single uploaded file (default: 50 MiB), `-1` means unlimited.
