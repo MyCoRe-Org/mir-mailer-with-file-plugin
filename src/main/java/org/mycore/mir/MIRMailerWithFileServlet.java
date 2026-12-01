@@ -176,7 +176,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
 
         MIRFormSubmissionHandler handler;
         try {
-            handler = MCRConfiguration2.<MIRFormSubmissionHandler>getSingleInstanceOf(
+            handler = MCRConfiguration2.getSingleInstanceOf(MIRFormSubmissionHandler.class,
                 PROPERTY_PREFIX + action + ".FormSubmissionHandler.Class").orElseThrow();
         } catch (Exception e) {
             LOGGER.error("Failed to instantiate form handler for action '{}'", action, e);
