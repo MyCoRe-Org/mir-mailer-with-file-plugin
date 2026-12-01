@@ -9,7 +9,7 @@
     <version>58</version>
   </parent>
   <artifactId>mir-mailer-with-file-plugin</artifactId>
-  <version>2025.06-SNAPSHOT</version>
+  <version>2025.12-SNAPSHOT</version>
   <scm>
     <connection>scm:git:https://github.com/MyCoRe-Org/mir-mailer-with-file-plugin.git</connection>
     <developerConnection>scm:git:https://github.com/MyCoRe-Org/mir-mailer-with-file-plugin.git</developerConnection>
@@ -17,7 +17,7 @@
   <properties>
     <java.target.version>21</java.target.version>
     <junit.version>5.12.2</junit.version>
-    <mycore.version>2025.06.2</mycore.version>
+    <mycore.version>2025.12.2</mycore.version>
     <nanocaptcha.version>1.3</nanocaptcha.version>
   </properties>
   <build>
