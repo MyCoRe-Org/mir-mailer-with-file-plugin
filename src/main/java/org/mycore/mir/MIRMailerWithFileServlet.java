@@ -85,6 +85,10 @@ public class MIRMailerWithFileServlet extends MCRServlet {
 
     private static final String ERROR_CAPTCHA = "captcha";
     private static final String ERROR_MAIL = "mail";
+    private static final String ERROR_ATTACHMENT = "attachment";
+
+    private static final int MAX_REDIRECT_URL_LENGTH =
+        MCRConfiguration2.getOrThrow(PROPERTY_PREFIX + "MaxRedirectUrlLength", Integer::parseInt);
 
     private static final Set<String> SENSITIVE_PARAMS = Set.of(PARAM_CAPTCHA, PARAM_ACTION);
 
@@ -93,12 +97,17 @@ public class MIRMailerWithFileServlet extends MCRServlet {
 
     private static final Set<String> DISALLOWED_MAIL_DOMAINS =
         MCRConfiguration2.getOrThrow(PROPERTY_PREFIX + "DisallowedEmailDomains", MCRConfiguration2::splitValue)
+            .map(domain -> domain.toLowerCase(Locale.ROOT))
             .collect(Collectors.toSet());
 
     @Override
     protected void doGetPost(MCRServletJob job) throws ServletException, IOException {
         LOGGER.debug(() -> "Starting...");
         LOGGER.debug(() -> MIRMailerWithFileServletHelper.buildRequestLogMessage(job.getRequest()));
+        if (MIRMailerWithFileServletHelper.hasMultipartError(job.getRequest())) {
+            redirectWithError(job.getRequest(), job.getResponse(), Map.of(), ERROR_ATTACHMENT);
+            return;
+        }
         final String action = job.getRequest().getParameter(PARAM_ACTION);
         if (action == null) {
             LOGGER.error(() -> "'action' parameter is required");
@@ -156,12 +165,12 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         final String senderEmail = formData.senderEmail();
         if (senderEmail == null || senderEmail.isBlank()) {
             LOGGER.error(() -> "'mail' parameter is required");
-            redirectWithError(request, response, formData, ERROR_MAIL);
+            redirectWithError(request, response, formData.values, ERROR_MAIL);
             return;
         }
         if (isDisallowedSender(senderEmail)) {
             LOGGER.error("Will not send e-mail, disallowed senderEmail domain: {}", senderEmail);
-            redirectWithError(request, response, formData, ERROR_MAIL);
+            redirectWithError(request, response, formData.values, ERROR_MAIL);
             return;
         }
 
@@ -186,7 +195,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
             if (LOGGER.isWarnEnabled()) {
                 LOGGER.warn("Invalid form submission for action '{}': {}", action, e.getMessage());
             }
-            redirectWithError(request, response, formData, e.getErrorCode());
+            redirectWithError(request, response, formData.values, e.getErrorCode());
         } catch (MIRFormSubmissionHandlerException e) {
             LOGGER.error("Error while sending mail", e);
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
@@ -206,8 +215,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
     }
 
     private static boolean isDisallowedSender(String email) {
-        final String domain = email.substring(email.lastIndexOf('@') + 1).trim().toLowerCase(Locale.ROOT);
-        return DISALLOWED_MAIL_DOMAINS.stream().anyMatch(d -> domain.equals(d) || domain.endsWith("." + d));
+        return MIRMailerWithFileServletHelper.isDisallowedDomain(email, DISALLOWED_MAIL_DOMAINS);
     }
 
     private boolean validateCaptcha(HttpServletRequest request, HttpServletResponse response, FormData formData)
@@ -216,7 +224,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         if (captcha == null || !checkCaptcha(request, captcha)) {
             clearCaptcha(request);
             LOGGER.debug("Invalid captcha");
-            redirectWithError(request, response, formData, ERROR_CAPTCHA);
+            redirectWithError(request, response, formData.values, ERROR_CAPTCHA);
             return false;
         }
         clearCaptcha(request);
@@ -227,17 +235,14 @@ public class MIRMailerWithFileServlet extends MCRServlet {
         return Optional.ofNullable(request.getSession().getAttribute(CAPTCHA_SESSION_KEY))
             .filter(String.class::isInstance)
             .map(String.class::cast)
-            .map(stored -> stored.equals(captcha))
+            .map(stored -> stored.equals(captcha.trim()))
             .orElse(false);
     }
 
-    private void redirectWithError(HttpServletRequest request, HttpServletResponse response, FormData formData,
-        String errorCode) throws IOException {
-        final String referer = getSafeReferer(request);
-        final String separator = referer.contains("?") ? "&" : "?";
-        final String url = referer + separator + "error="
-            + MIRMailerWithFileServletHelper.encodeUriComponent(errorCode)
-            + MIRMailerWithFileServletHelper.getUrlParams(formData.fields);
+    private void redirectWithError(HttpServletRequest request, HttpServletResponse response,
+        Map<String, List<String>> values, String errorCode) throws IOException {
+        final String url = MIRMailerWithFileServletHelper.buildErrorRedirectUrl(getSafeReferer(request),
+            errorCode, values, MAX_REDIRECT_URL_LENGTH);
         response.sendRedirect(url);
     }
 
@@ -255,14 +260,21 @@ public class MIRMailerWithFileServlet extends MCRServlet {
     }
 
     private record FormData(String action, String captcha, String senderName, String senderEmail,
-        Map<String, String> fields) {
+        Map<String, String> fields, Map<String, List<String>> values) {
 
         public static FormData ofRequest(HttpServletRequest request) {
-            final Map<String, String> data = request.getParameterMap().entrySet().stream()
+            final Map<String, List<String>> values = request.getParameterMap().entrySet().stream()
                 .filter(e -> !SENSITIVE_PARAMS.contains(e.getKey()))
                 .collect(Collectors.toMap(
                     Map.Entry::getKey,
-                    e -> e.getValue().length > 0 ? String.join(",", e.getValue()) : "",
+                    e -> List.of(e.getValue()),
+                    (v1, v2) -> v1,
+                    LinkedHashMap::new
+                ));
+            final Map<String, String> data = values.entrySet().stream()
+                .collect(Collectors.toMap(
+                    Map.Entry::getKey,
+                    e -> String.join(",", e.getValue()),
                     (v1, v2) -> v1,
                     LinkedHashMap::new
                 ));
@@ -270,7 +282,7 @@ public class MIRMailerWithFileServlet extends MCRServlet {
             final String captcha = request.getParameter(PARAM_CAPTCHA);
             final String name = request.getParameter(PARAM_SENDER_NAME);
             final String email = request.getParameter(PARAM_SENDER_EMAIL);
-            return new FormData(action, captcha, name, email, data);
+            return new FormData(action, captcha, name, email, data, values);
         }
     }
 

@@ -21,6 +21,30 @@ configurable form submission handlers.
 ### Required Properties
 - **`MIR.MailerWithFileServlet.DisallowedEmailDomains`**  
   A list of blocked sender domains.
+
+### Properties with Defaults
+These properties are set by the plugin and must not be overridden with an empty or invalid value, otherwise the
+webapp fails to start.
+
+- **`MIR.MailerWithFileServlet.MaxFileSize`**  
+  Maximum size in bytes of a single uploaded file (default: 50 MiB), `-1` means unlimited.
+- **`MIR.MailerWithFileServlet.MaxRequestSize`**  
+  Maximum size in bytes of a whole request including all files (default: 100 MiB), `-1` means unlimited.
+- **`MIR.MailerWithFileServlet.MaxRedirectUrlLength`**  
+  Maximum length of the URL that carries the form fields back to the form after an error (default: 4000).
+
+The container rejects requests exceeding these limits before the form is processed and the user is redirected to
+the form with `error=attachment`. Tomcat closes the connection instead if the remaining request body exceeds the
+connector's `maxSwallowSize` (2 MB by default), so raise it if larger uploads should be answered with the redirect.
+
+**Note for existing installations:** uploads were unlimited before. The limits above and the defaults of the
+`submit_request` handler (`Attachment.MaxFileSize` 50 MiB, `Attachment.MaxTotalSize` 100 MiB) are now active.
+To allow larger uploads, set the servlet limits to larger values or `-1` and the handler limits to larger values
+(`-1` is not supported there).
+
+Mails are sent synchronously and only once, a failure is reported to the user. `MCR.Mail.NumTries=0` disables
+sending mails, other values of `MCR.Mail.NumTries` have no effect because attachments are removed after sending.
+
 ---
 
 ### Configuring a from submission handler for an action
@@ -108,4 +132,23 @@ These fields are interpreted and processed specially by the servlet:
 
 <script src="/js/captcha.js" type="text/javascript" />
 <script src="/js/mailer-with-file.js" type="text/javascript" />
+```
+
+---
+
+### Errors
+If a submission fails, the user is redirected back to the form. The redirect URL carries the following parameters:
+
+| Parameter | Purpose                                                                                                |
+|-----------|--------------------------------------------------------------------------------------------------------|
+| `error`   | The error code, e.g. `captcha`, `mail`, `field` or `attachment`                                        |
+| `restore` | `complete` if all fields are carried, `truncated` if some were left out, missing if none are carried |
+
+`mailer-with-file.js` restores the carried fields into forms whose `action` contains `MIRMailerWithFile` and
+removes them from the URL afterwards. Without `restore`, URL parameters matching a field name prefill the form
+and are removed from the URL as well. If fields were left out, elements with the attribute `data-mwf-truncated`
+inside the form are shown by removing the class `d-none`:
+
+```html
+<div class="alert alert-warning d-none" data-mwf-truncated>Some fields could not be restored.</div>
 ```
