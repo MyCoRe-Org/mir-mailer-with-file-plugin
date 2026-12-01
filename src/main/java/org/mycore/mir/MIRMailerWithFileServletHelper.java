@@ -20,37 +20,169 @@ package org.mycore.mir;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import java.io.IOException;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Utility class for handling MIR mailer servlet requests and form data.
  */
 public final class MIRMailerWithFileServletHelper {
 
+    /**
+     * Name of the query parameter that carries the error code of a failed submission.
+     */
+    public static final String PARAM_ERROR = "error";
+
+    /**
+     * Name of the query parameter that marks a redirect carrying the submitted form fields.
+     */
+    public static final String PARAM_RESTORE = "restore";
+
+    /**
+     * Value of {@link #PARAM_RESTORE} if all submitted form fields are carried.
+     */
+    public static final String RESTORE_COMPLETE = "complete";
+
+    /**
+     * Value of {@link #PARAM_RESTORE} if some submitted form fields were skipped.
+     */
+    public static final String RESTORE_TRUNCATED = "truncated";
+
+    private static final Logger LOGGER = LogManager.getLogger();
+
     private static final Set<String> SENSITIVE_HEADERS = Set.of("cookie", "authorization");
 
     private MIRMailerWithFileServletHelper() {}
 
     /**
-     * Converts a map of parameters into a URL query string
+     * Builds a redirect URL that reports an error and carries the given form fields as query parameters.
+     * Fields with several values are added as repeated parameters. If fields are given, the parameter
+     * {@value #PARAM_RESTORE} is added with the value {@value #RESTORE_COMPLETE}, or {@value #RESTORE_TRUNCATED}
+     * if some fields were skipped because the URL would exceed the given maximum length. The error parameter,
+     * the restore parameter and the given fields of a previous attempt are removed from the base URL.
      *
-     * @param params a map of parameter names and values
-     * @return a URL-encoded query string
+     * @param baseUrl the URL to redirect to
+     * @param errorCode the error code
+     * @param fields a map of field names and values
+     * @param maxLength the maximum length of the resulting URL
+     * @return the redirect URL
      */
-    public static String getUrlParams(Map<String, String> params) {
-        final StringBuilder sb = new StringBuilder();
-        params.forEach((key, value) -> {
-            if (value != null) {
-                sb.append('&').append(encodeUriComponent(key)).append('=').append(encodeUriComponent(value));
+    public static String buildErrorRedirectUrl(String baseUrl, String errorCode, Map<String, List<String>> fields,
+        int maxLength) {
+        final Set<String> replaced = new HashSet<>(fields.keySet());
+        replaced.add(PARAM_ERROR);
+        replaced.add(PARAM_RESTORE);
+        final String base = removeQueryParams(baseUrl, replaced);
+        final StringBuilder url = new StringBuilder(base).append(base.contains("?") ? '&' : '?')
+            .append(PARAM_ERROR).append('=').append(encodeUriComponent(errorCode));
+        if (fields.isEmpty()) {
+            return url.toString();
+        }
+        final String restoreParam = '&' + PARAM_RESTORE + '=';
+        final int budget = maxLength - url.length() - restoreParam.length() - RESTORE_TRUNCATED.length();
+        final StringBuilder params = new StringBuilder();
+        boolean truncated = false;
+        for (Map.Entry<String, List<String>> field : fields.entrySet()) {
+            final StringBuilder param = new StringBuilder();
+            for (String value : field.getValue()) {
+                param.append('&').append(encodeUriComponent(field.getKey())).append('=')
+                    .append(encodeUriComponent(value));
             }
-        });
-        return sb.toString();
+            if (params.length() + param.length() <= budget) {
+                params.append(param);
+            } else {
+                truncated = true;
+            }
+        }
+        return url.append(restoreParam).append(truncated ? RESTORE_TRUNCATED : RESTORE_COMPLETE).append(params)
+            .toString();
+    }
+
+    /**
+     * Checks whether the domain of the given mail address is one of the given domains or a subdomain of it.
+     *
+     * @param email the mail address
+     * @param domains the disallowed domains in lower case
+     * @return true if the domain is disallowed
+     */
+    public static boolean isDisallowedDomain(String email, Set<String> domains) {
+        String address;
+        try {
+            address = new InternetAddress(email.trim(), true).getAddress();
+        } catch (AddressException e) {
+            address = email.trim();
+        }
+        String domain = address.substring(address.lastIndexOf('@') + 1).trim().toLowerCase(Locale.ROOT);
+        while (domain.endsWith(".")) {
+            domain = domain.substring(0, domain.length() - 1);
+        }
+        final String normalizedDomain = domain;
+        return domains.stream().anyMatch(d -> normalizedDomain.equals(d) || normalizedDomain.endsWith("." + d));
+    }
+
+    /**
+     * Checks whether the request is a multipart request whose body could not be parsed, for example because it
+     * exceeds the configured upload size limits.
+     *
+     * @param request the HTTP request
+     * @return true if the multipart body could not be parsed
+     */
+    public static boolean hasMultipartError(HttpServletRequest request) {
+        final String contentType = request.getContentType();
+        if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("multipart/")) {
+            return false;
+        }
+        try {
+            request.getParts();
+            return false;
+        } catch (IllegalStateException | IOException | ServletException e) {
+            LOGGER.warn("Rejected multipart request, it could not be parsed or exceeds the upload size limits", e);
+            return true;
+        }
+    }
+
+    private static String removeQueryParams(String url, Set<String> names) {
+        final int queryStart = url.indexOf('?');
+        if (queryStart < 0) {
+            return url;
+        }
+        final List<String> kept = new ArrayList<>();
+        for (String param : url.substring(queryStart + 1).split("&")) {
+            if (param.isEmpty()) {
+                continue;
+            }
+            final String name = decodeQueryComponent(param.split("=", 2)[0]);
+            if (!names.contains(name)) {
+                kept.add(param);
+            }
+        }
+        final String query = String.join("&", kept);
+        final String path = url.substring(0, queryStart);
+        return query.isEmpty() ? path : path + '?' + query;
+    }
+
+    private static String decodeQueryComponent(String component) {
+        try {
+            return URLDecoder.decode(component, UTF_8);
+        } catch (IllegalArgumentException e) {
+            return component;
+        }
     }
 
     /**
